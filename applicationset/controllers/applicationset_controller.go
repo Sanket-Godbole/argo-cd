@@ -1070,7 +1070,6 @@ func (r *ApplicationSetReconciler) getAppsToSync(applicationSet argov1alpha1.App
     for stepIndex := range appDependencyList {
         syncEnabled := true
 
-        // set the syncEnabled boolean for every Application in the current step
         for _, appName := range appDependencyList[stepIndex] {
             if app, ok := currentAppsMap[appName]; ok {
                 if syncEnabled {
@@ -1080,15 +1079,12 @@ func (r *ApplicationSetReconciler) getAppsToSync(applicationSet argov1alpha1.App
             appSyncMap[appName] = syncEnabled
         }
 
-        // evaluate if we need to sync next waves
         syncNextWave := true
         for _, appName := range appDependencyList[stepIndex] {
-            // Check if application is created and managed by this AppSet
             if app, ok := currentAppsMap[appName]; !ok {
                 syncNextWave = false
                 break
             } else {
-                // Check sync window before proceeding
                 if !r.validateSyncWindowOnApplication(ctx, &applicationSet, app) {
                     syncNextWave = false
                     break
@@ -1117,18 +1113,18 @@ func (r *ApplicationSetReconciler) getAppsToSync(applicationSet argov1alpha1.App
 
 
 func (r *ApplicationSetReconciler) validateSyncWindowOnApplication(ctx context.Context, appset *argov1alpha1.ApplicationSet, app *argov1alpha1.Application) bool {
- syncEnabled := true
+    syncEnabled := true
 
- appProject := &argov1alpha1.AppProject{}
- err := r.Get(ctx, types.NamespacedName{Name: app.Spec.Project, Namespace: r.ArgoCDNamespace}, appProject)
- if err == nil {
-  syncEnabled = appProject.Spec.SyncWindows.Matches(app).CanSync(false)
-  if !syncEnabled {
-   log.Infof("syncWindow active. app=%s appSet=%s project=%s", app.Name, appset.Name, app.Spec.Project)
-  }
- }
+    appProject := &argov1alpha1.AppProject{}
+    err := r.Get(ctx, types.NamespacedName{Name: app.Spec.Project, Namespace: r.ArgoCDNamespace}, appProject)
+    if err == nil {
+        if appProject.Spec.SyncWindows != nil {
+            canSync, _ := appProject.Spec.SyncWindows.Matches(app).CanSync(true)
+            syncEnabled = canSync
+        }
+    }
 
- return syncEnabled
+    return syncEnabled
 }
 
 func isRollingSyncStrategy(appset *argov1alpha1.ApplicationSet) bool {
