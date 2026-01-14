@@ -1117,11 +1117,19 @@ func (r *ApplicationSetReconciler) validateSyncWindowOnApplication(ctx context.C
 
     appProject := &argov1alpha1.AppProject{}
     err := r.Get(ctx, types.NamespacedName{Name: app.Spec.Project, Namespace: r.ArgoCDNamespace}, appProject)
-    if err == nil {
-        if appProject.Spec.SyncWindows != nil {
-            canSync, _ := appProject.Spec.SyncWindows.Matches(app).CanSync(true)
-            syncEnabled = canSync
+    if err != nil {
+        // If project fetch fails, default to allowing sync to prevent stuck applications
+        log.Warnf("Failed to fetch AppProject %s for application %s: %v. Defaulting to allow sync.", app.Spec.Project, app.Name, err)
+        return true
+    }
+
+    if appProject.Spec.SyncWindows != nil && len(appProject.Spec.SyncWindows) > 0 {
+        canSync, err := appProject.Spec.SyncWindows.Matches(app).CanSync(true)
+        if err != nil {
+            log.Warnf("Error evaluating sync window for application %s: %v. Defaulting to allow sync.", app.Name, err)
+            return true
         }
+        syncEnabled = canSync
     }
 
     return syncEnabled
