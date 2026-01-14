@@ -1058,49 +1058,77 @@ func labelMatchedExpression(logCtx *log.Entry, val string, matchExpression argov
 
 // getAppsToSync returns a Map of Applications that should be synced in this progressive sync wave
 func (r *ApplicationSetReconciler) getAppsToSync(applicationSet argov1alpha1.ApplicationSet, appDependencyList [][]string, currentApplications []argov1alpha1.Application) map[string]bool {
-	appSyncMap := map[string]bool{}
-	currentAppsMap := map[string]bool{}
+    appSyncMap := map[string]bool{}
+    currentAppsMap := map[string]*argov1alpha1.Application{}
 
-	for _, app := range currentApplications {
-		currentAppsMap[app.Name] = true
-	}
+    for i := range currentApplications {
+        currentAppsMap[currentApplications[i].Name] = &currentApplications[i]
+    }
 
-	for stepIndex := range appDependencyList {
-		// set the syncEnabled boolean for every Application in the current step
-		for _, appName := range appDependencyList[stepIndex] {
-			appSyncMap[appName] = true
-		}
+    ctx := context.Background()
 
-		// evaluate if we need to sync next waves
-		syncNextWave := true
-		for _, appName := range appDependencyList[stepIndex] {
-			// Check if application is created and managed by this AppSet, if it is not created yet, we cannot progress
-			if _, ok := currentAppsMap[appName]; !ok {
-				syncNextWave = false
-				break
-			}
+    for stepIndex := range appDependencyList {
+        syncEnabled := true
 
-			idx := findApplicationStatusIndex(applicationSet.Status.ApplicationStatus, appName)
-			if idx == -1 {
-				// No Application status found, likely because the Application is being newly created
-				// This mean this wave is not yet completed
-				syncNextWave = false
-				break
-			}
+        // set the syncEnabled boolean for every Application in the current step
+        for _, appName := range appDependencyList[stepIndex] {
+            if app, ok := currentAppsMap[appName]; ok {
+                if syncEnabled {
+                    syncEnabled = r.validateSyncWindowOnApplication(ctx, &applicationSet, app)
+                }
+            }
+            appSyncMap[appName] = syncEnabled
+        }
 
-			appStatus := applicationSet.Status.ApplicationStatus[idx]
-			if appStatus.Status != argov1alpha1.ProgressiveSyncHealthy {
-				// At least one application in this wave is not yet healthy. We cannot proceed to the next wave
-				syncNextWave = false
-				break
-			}
-		}
-		if !syncNextWave {
-			break
-		}
-	}
+        // evaluate if we need to sync next waves
+        syncNextWave := true
+        for _, appName := range appDependencyList[stepIndex] {
+            // Check if application is created and managed by this AppSet
+            if app, ok := currentAppsMap[appName]; !ok {
+                syncNextWave = false
+                break
+            } else {
+                // Check sync window before proceeding
+                if !r.validateSyncWindowOnApplication(ctx, &applicationSet, app) {
+                    syncNextWave = false
+                    break
+                }
+            }
 
-	return appSyncMap
+            idx := findApplicationStatusIndex(applicationSet.Status.ApplicationStatus, appName)
+            if idx == -1 {
+                syncNextWave = false
+                break
+            }
+
+            appStatus := applicationSet.Status.ApplicationStatus[idx]
+            if appStatus.Status != argov1alpha1.ProgressiveSyncHealthy {
+                syncNextWave = false
+                break
+            }
+        }
+        if !syncNextWave {
+            break
+        }
+    }
+
+    return appSyncMap
+}
+
+
+func (r *ApplicationSetReconciler) validateSyncWindowOnApplication(ctx context.Context, appset *argov1alpha1.ApplicationSet, app *argov1alpha1.Application) bool {
+ syncEnabled := true
+
+ appProject := &argov1alpha1.AppProject{}
+ err := r.Get(ctx, types.NamespacedName{Name: app.Spec.Project, Namespace: r.ArgoCDNamespace}, appProject)
+ if err == nil {
+  syncEnabled = appProject.Spec.SyncWindows.Matches(app).CanSync(false)
+  if !syncEnabled {
+   log.Infof("syncWindow active. app=%s appSet=%s project=%s", app.Name, appset.Name, app.Spec.Project)
+  }
+ }
+
+ return syncEnabled
 }
 
 func isRollingSyncStrategy(appset *argov1alpha1.ApplicationSet) bool {
